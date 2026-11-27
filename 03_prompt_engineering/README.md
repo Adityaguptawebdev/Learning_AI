@@ -5,7 +5,7 @@
 ```mermaid
 flowchart LR
     S1["Step 1<br/>Few-shot"] -->|"reasoning wale sawal galat"| S2["Step 2<br/>Chain-of-thought"]
-    S2 -->|"code ko data chahiye, text nahi"| S3["Step 3<br/>JSON output ⏳"]
+    S2 -->|"code ko data chahiye, text nahi"| S3["Step 3<br/>JSON output"]
     S3 -->|"prompt baar-baar copy-paste"| S4["Step 4<br/>Prompt templates ⏳"]
 ```
 
@@ -164,8 +164,91 @@ python 03_prompt_engineering/step2_chain_of_thought.py
 
 **Problem 🤔** Final jawab nikaalne ke liye humne `split("Answer:")` lagaya. Ek value ke liye yeh chal gaya, par agar AI se **kai cheezein** chahiye (naam, skills, experience), to text todna mushkil aur fragile ho jaata hai. Code ko **structured data** chahiye. → Step 3 (JSON output)
 
-## Step 3: JSON output ⏳
-Jawab JSON mein lena, taaki code use kar sake (resume → `{name, skills, experience}`).
+## Step 3: JSON output → [step3_json_output.py](step3_json_output.py)
+🔗 **Fixes Step 2:** `split("Answer:")` se ek value nikal gayi, par kai fields ke liye text todna fragile hai. Ab jawab **seedha data** ki shape mein lenge.
+
+### 🧠 Concept: LLM sirf text deta hai, code ko data chahiye
+LLM hamesha **text (tokens)** hi likhta hai. **JSON** bhi text hai, par ek fixed shape wala text, jise `json.loads()` ek **Python dict** bana deta hai (Ch 00). Phir `data["skills"]` jaise use kar sakte ho.
+
+```mermaid
+flowchart LR
+    R["📄 Resume<br/>(text)"] --> L["🤖 LLM"] --> J["name: Priya, skills: [...]<br/>(JSON text)"] -->|"json.loads()"| D["🐍 Python dict"] --> U["💾 DB / filter / UI"]
+```
+
+### 🪜 4 tareeke, har ek pichle se zyada pakka
+| Tareeka | Kya milta hai | Code mein use? |
+|---|---|---|
+| A. Normal prompt | Sundar text (`**Name:** Priya...`) | ❌ |
+| B. Prompt mein "JSON do" | JSON + extra text + ` ``` ` | ❌ `json.loads` fail |
+| C. `response_format={"type": "json_object"}` | **Valid JSON hamesha**, par keys model ki marzi | ⚠️ |
+| D. `response_format` = **JSON schema** | Valid JSON + **exact keys aur types** | ✅ |
+
+### 🔍 Demo (temperature 0)
+**B: sirf prompt mein maanga**
+````
+Here is the extracted information in JSON format:
+```
+{ "name": "Priya Sharma", ... }
+```
+❌ json.loads FAIL
+````
+**C: JSON mode** (valid hai, par dono resumes ki keys alag-alag)
+```
+✅ keys: ['name', 'location', 'experience', 'technologies']
+✅ keys: ['name', 'location', 'experience', 'internship']     ← skills gayab!
+```
+**D: JSON schema** (har baar same shape)
+```
+✅ {'name': 'Priya Sharma', 'city': 'Pune', 'skills': ['Python', 'Django', 'Docker', 'React'], 'experience_years': 4}
+✅ {'name': 'Rahul Verma', 'city': 'Delhi', 'skills': ['Data Analysis', 'Excel', 'SQL'], 'experience_years': 0}
+🐍 Python jaanne wale: ['Priya Sharma']
+```
+Fresher ke liye bhi `experience_years` ek **number** (0) aaya, `"Fresher"` jaisa text nahi. Schema ne type pakka kar diya.
+
+### 📝 Code
+```python
+resume_schema = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string"},
+        "skills": {"type": "array", "items": {"type": "string"}},
+        "experience_years": {"type": "integer"},
+        ...
+    },
+    "required": ["name", "city", "skills", "experience_years"],
+}
+schema_format = {"type": "json_schema", "json_schema": {"name": "resume", "schema": resume_schema}}
+
+data = json.loads(ask("Extract details from the resume.", resume, schema_format))
+data["skills"]   # ['Python', 'Django', ...]
+```
+- Yeh wahi **JSON Schema** language hai jo Chapter 08 mein tool ke `parameters` mein likhi thi. Wahan bhi model `arguments` JSON mein deta tha.
+- `"required"` = ye keys **zaroor** honi chahiye
+- `try / except json.JSONDecodeError` = agar JSON toota hai to program crash nahi hoga (Part B)
+
+### ⚙️ Andar kaise kaam karta hai? (constrained decoding)
+Chapter 02 mein dekha ki har step pe model ke paas agle token ke liye probabilities hoti hain. JSON mode/schema mein Ollama **har step pe sirf wahi tokens allow karta hai jo JSON (aur schema) ko valid rakhein**. Baaki tokens ki probability **0** kar di jaati hai.
+
+> 💬 **Hinglish:** Jaise form mein "Age" ke box mein sirf number type ho sakta hai, letters nahi. Model chahe bhi to `Here is...` likh hi nahi sakta, kyunki pehla token `{` hi hona chahiye.
+
+⚠️ Schema **shape** pakki karta hai, **sach** nahi. Agar resume mein city nahi hai, to model koi city bana bhi sakta hai (hallucination, Ch 02). Values ko check karna ab bhi zaroori hai.
+
+### 🌍 Real world
+- **Job portals / ATS** (Naukri, LinkedIn, company HR tools) resume upload pe naam, skills, experience khud bhar dete hain
+- **Invoice / bill / receipt reading**: expense apps photo se amount, date, GST nikaalte hain
+- **Support emails → tickets**: `{category, priority, order_id}`
+- OpenAI ise **Structured Outputs** kehta hai. Python mein log aksar schema **Pydantic** class se banate hain (aage frameworks chapter mein)
+- Chapter 08 ka **tool calling** bhi andar se yahi hai: model ek fixed shape ka JSON likhta hai
+
+### 🧪 Khud try karo
+```bash
+python 03_prompt_engineering/step3_json_output.py
+```
+- Apna resume daalo `resumes` list mein
+- Schema mein nayi key add karo: `"email": {"type": "string"}` aur use `required` mein bhi daalo
+- Ek resume daalo jisme city **nahi** hai. Kya model city bana deta hai?
+
+**Problem 🤔** Har step mein prompt seedha code mein likha, aur values `+` se jodi (`question + think`). Asli app mein **same prompt** baar-baar alag values ke saath chahiye (alag resume, alag review). Copy-paste se galti hogi. → Step 4 (Prompt templates)
 
 ## Step 4: Prompt templates ⏳
 Variables wale reusable prompts.
