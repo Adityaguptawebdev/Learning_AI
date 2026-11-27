@@ -9,6 +9,7 @@
 - **Tool schema**: function ka description JSON mein
 - Function ka result wapas LLM ko dena (`role: "tool"`)
 - Inputs wale tools (calculator) + multiple tools
+- Ek saath kai tool calls (parallel), tool errors, galat inputs, `tool_choice`
 
 ## 📁 Is chapter ki files
 | File | Kya hai |
@@ -16,12 +17,14 @@
 | [tools.py](tools.py) | **Saare tools yahan hain.** Har tool = Python function + uska schema. Saath mein `run_tool()` jo naam se sahi function chalata hai |
 | [step1_current_time_tool.py](step1_current_time_tool.py) | Tool calling ka **flow** (1 tool) |
 | [step2_tools_with_inputs.py](step2_tools_with_inputs.py) | Tool calling ka **flow** (2 tools, inputs ke saath) |
+| [step3_parallel_and_errors.py](step3_parallel_and_errors.py) | Ek saath kai tool calls, tool errors, galat inputs, `tool_choice` |
 
 ```mermaid
 flowchart LR
     T["🧰 tools.py<br/>functions + schemas + run_tool()"] -- import --> S1["step1_...py"]
     T -- import --> S2["step2_...py"]
-    S1 & S2 <--> L["🧠 LLM"]
+    T -- import --> S3["step3_...py"]
+    S1 & S2 & S3 <--> L["🧠 LLM"]
 ```
 > 💬 **Hinglish:** `tools.py` = toolbox 🧰 (saare auzaar ek jagah). Step files = kaarigar ka kaam (auzaar kab aur kaise use karne hain). Naya tool chahiye to sirf `tools.py` mein add karo, step files ko chhedna nahi padega.
 
@@ -256,6 +259,106 @@ python 08_tool_calling/step2_tools_with_inputs.py
 - "Abhi time kya hai?"
 - **Challenge:** ek naya tool `get_weather(city)` add karo jo bas `"Sunny, 25°C in " + city` return kare. Sirf [tools.py](tools.py) mein 3 cheezein add karni hain: function, `weather_tool_schema`, aur `run_tool()` mein ek `if`. Phir step2 ki `tools` list mein `weather_tool_schema` jod do.
 
+**Problem 🤔** Abhi tak sirf "seedhe" sawal test kiye. Agar ek sawal mein **2 kaam** hon, tool **fail** ho jaaye (0 se divide), ya model **galat inputs** bhar de, tab kya hoga? → Step 3
+
+---
+
+## Step 3: Parallel calls + errors → [step3_parallel_and_errors.py](step3_parallel_and_errors.py)
+🔗 **Fixes Step 2:** Step 2 ka flow sahi sawalon pe chala. Ab dekhenge ki **mushkil cases** mein kya hota hai, aur code ko unke liye kaise taiyaar karein.
+
+### 🧠 Concept 1: Parallel tool calls
+`ai_message.tool_calls` ek **list** hai. Ek hi jawab mein model **kai tools ek saath** maang sakta hai. Step 2 ka `for` loop isi liye tha.
+
+```mermaid
+sequenceDiagram
+    participant U as 👤 User
+    participant P as 🐍 Python
+    participant L as 🧠 LLM
+    U->>P: "Time kya hai, aur 25 × 4?"
+    P->>L: 1st call (question + tools)
+    L-->>P: tool_calls = [get_current_time, calculate]
+    P->>P: dono functions chalao
+    P->>L: 2nd call (+ 2 tool results, har ek ka apna tool_call_id)
+    L-->>P: "8:41 AM hai, aur 25 × 4 = 100"
+    P->>U: final jawab
+```
+```
+🧠 LLM ne 2 tool call(s) maange
+🐍 get_current_time({}) → 08:41 AM, 27 November 2026
+🐍 calculate({'a': 25, 'b': 4, 'operation': 'multiply'}) → 100.0
+🤖 AI: The current time is 8:41 AM, and 25 times 4 is 100.
+```
+`tool_call_id` se LLM ko pata chalta hai ki **kaunsa result kis call ka** hai.
+
+> 💬 **Hinglish:** Waiter ko ek saath bolo "ek chai aur ek samosa". Wo 2 alag orders kitchen ko deta hai, aur dono aane ke baad ek saath serve karta hai.
+
+### 🧠 Concept 2: Tool fail ho to crash mat karo, error LLM ko batao
+`10 ÷ 0` pe Python `ZeroDivisionError` deta hai, aur poora program **crash** ho jaata. Isliye [tools.py](tools.py) mein ek naya function hai:
+```python
+def run_tool_safely(name, args):
+    try:
+        return run_tool(name, args)
+    except Exception as error:
+        return "Error: " + type(error).__name__ + " - " + str(error)
+```
+- `try` = ye chalane ki koshish karo, `except` = error aaye to crash ki jagah ye karo
+- Error ko **text** bana ke `role: "tool"` mein bhej dete hain. LLM use padh ke user ko samjhata hai:
+```
+🐍 calculate({'a': '10', 'b': '0', 'operation': 'divide'}) → Error: ZeroDivisionError - division by zero
+🤖 AI: Unfortunately, it's not possible to divide by zero...
+```
+> 💬 **Hinglish:** Waiter kitchen se wapas aake bolta hai "sir, paneer khatam ho gaya". Restaurant band nahi ho jaata. Tool result = kitchen ka message, chahe wo achhi khabar ho ya buri.
+
+### ⚠️ Concept 3: Chhota model inputs mein galti karta hai
+Do milte-julte sawal, do alag nateeje:
+```
+You: What is 12 plus 8, and 4837 divided by 7?
+🐍 calculate({'a': '12', 'b': '8', 'operation': 'add'}) → 20.0
+🐍 calculate({'a': '4837', 'b': '7', 'operation': 'divide'}) → 691.0      ✅ 2 alag calls
+
+You: What is 12 plus 8 and 100 divided by 5?
+🐍 calculate({'a': '12', 'b': '8', 'operation': 'add', 'a2': '5', 'b2': '100', 'operation2': 'divide'}) → 20.0   ❌
+🤖 AI: ...100 divided by 5 is 20.
+```
+Doosre sawal mein model ne **nakli keys** (`a2`, `b2`, `operation2`) bana di, aur 5 aur 100 ko **ulta** bhara. Tool sirf `12 + 8` ke liye chala. "100 ÷ 5 = 20" model ne **khud andaaze se** likha. Numbers aasaan the to jawab sahi lag raha hai, par wo tool se **verify nahi** hua tha.
+
+Seekh:
+- Model ke diye **inputs pe aankh band karke bharosa mat karo**. Schema ke against check karo (Chapter 03 Step 3 ka JSON schema wala idea).
+- `a` aur `b` bhi `'12'` jaise **text** mein aaye, number mein nahi. Isliye `calculate()` mein `float()` lagaya tha.
+- Bade models (GPT, Claude) ye galti bahut kam karte hain. Chhote local model pe testing zaroori hai.
+
+### ⚠️ Concept 4: `tool_choice` (aur Ollama ki limit)
+OpenAI/Claude API mein `tool_choice` se control karte ho ki model tool use kare ya nahi:
+| Value | Matlab |
+|---|---|
+| `"auto"` (default) | Model khud decide kare |
+| `"none"` | Koi tool mat chalao, seedha jawab do |
+| `"required"` | Koi na koi tool zaroor chalao |
+| `{"type": "function", "function": {"name": "calculate"}}` | Yahi tool chalao |
+
+Par **Ollama isko ignore karta hai**:
+```
+With tools + tool_choice='none' → tool_calls: ['get_current_time']   ❌ fir bhi tool call
+Without tools                    → 🤖 I'm just a language model... How can I assist you today?   ✅
+```
+✅ **Fix jo har jagah chalta hai:** jis message ko tool nahi chahiye, usme `tools` bhejo hi mat. Step 1 mein jo "llama3.2 har baar tool call karta hai" problem dekhi thi, uska practical hal yahi hai.
+
+### 🌍 Real world
+- **ChatGPT / Claude** ek sawal pe kai searches ya tools **ek saath** chalate hain. Isse jawab jaldi aata hai.
+- **APIs fail hoti rehti hain** (network, timeout, galat order ID). Achhe bots "order nahi mila, ID check karo" bolte hain, crash nahi hote. Yeh `run_tool_safely` jaisa hi hai.
+- Production apps tool inputs ko **validate** karte hain, khaaskar paise ya delete jaise kaam ke liye (Chapter 14).
+- Customer support bots mein `tool_choice` se flow control hota hai: pehle `"required"` se `lookup_order` zaroor chalao, phir jawab do.
+
+### 🧪 Khud try karo
+```bash
+python 08_tool_calling/step3_parallel_and_errors.py
+```
+- Part A mein sawal badlo: *"Aaj ki date kya hai aur 999 × 777 kitna hai?"*
+- `run_tool_safely` ki jagah `run_tool` use karo aur `10 ÷ 0` chalao. Crash dekho.
+- Apni ek "galat input" detect karne ki line likho: `if set(args) - {"a", "b", "operation"}: print("⚠️ nakli keys!")`
+
+**Problem 🤔** Ek tool ka result dekh ke **agla tool** chalana ho (*"time dekho, phir usme 2 ghante jodo"*), to hamara 2-call flow ruk jaata hai. Ya model galti kare to use **dobara try** karne ka mauka nahi milta. Iske liye `while` loop chahiye jo tab tak chale jab tak kaam pura na ho. → [Chapter 09: Agents](../09_ai_agents_and_harness/)
+
 ---
 
 ## ✅ Chapter 08 summary
@@ -266,8 +369,12 @@ python 08_tool_calling/step2_tools_with_inputs.py
 | 2 calls | 1st: LLM tool maangta hai → 2nd: result padh ke jawab |
 | `role: "tool"` | function ka result LLM ko wapas dena |
 | `json.loads` | LLM ke text inputs → Python dictionary |
+| Parallel calls | `tool_calls` ek list hai: ek jawab mein kai tools, har result ka apna `tool_call_id` |
+| `run_tool_safely` | tool fail ho to crash nahi, error text LLM ko bhejo |
+| Inputs check karo | chhota model nakli keys ya ulte values bhar sakta hai |
+| `tool_choice` | auto / none / required / specific tool. Ollama ignore karta hai, isliye tool nahi chahiye to `tools` mat bhejo |
 | Kyun zaroori | LLM ke paas ghadi nahi hai, maths andaaze se karta hai, internet/DB nahi dekh sakta |
 
 **Limitation 🤔** Abhi sirf **ek round** hai: tool → jawab → khatam. Agar kaam mein kai steps lagein ("time dekho, phir usme 2 ghante jodo, phir batao"), to LLM ko **baar-baar** tools chalane chahiye jab tak kaam pura na ho. Yahi **Agent** hai → [Chapter 09](../09_ai_agents_and_harness/).
 
-➡️ **Ab wapas roadmap pe:** [Chapter 02 - How LLMs Work](../02_how_llms_work/). Isi chapter mein dekhoge ki LLM maths mein galti kyun karta hai (tokens + next-token prediction).
+➡️ **Ab wapas roadmap pe:** [Chapter 03 - Prompt Engineering](../03_prompt_engineering/), Step 4 (Prompt templates).

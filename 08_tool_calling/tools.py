@@ -71,3 +71,14 @@ def run_tool(name, args):
     if name == "calculate":
         return calculate(args["a"], args["b"], args["operation"])
     return "Unknown tool"
+
+
+# ---------- Run a tool, but never crash (step 3) ----------
+# If the tool breaks (divide by 0, missing input...), send the error back as TEXT.
+# The LLM reads it and can explain it to the user, instead of our program crashing.
+
+def run_tool_safely(name, args):
+    try:
+        return run_tool(name, args)
+    except Exception as error:
+        return "Error: " + type(error).__name__ + " - " + str(error)
