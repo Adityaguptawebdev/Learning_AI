@@ -377,4 +377,4 @@ python 08_tool_calling/step3_parallel_and_errors.py
 
 **Limitation 🤔** Abhi sirf **ek round** hai: tool → jawab → khatam. Agar kaam mein kai steps lagein ("time dekho, phir usme 2 ghante jodo, phir batao"), to LLM ko **baar-baar** tools chalane chahiye jab tak kaam pura na ho. Yahi **Agent** hai → [Chapter 09](../09_ai_agents_and_harness/).
 
-➡️ **Ab wapas roadmap pe:** [Chapter 03 - Prompt Engineering](../03_prompt_engineering/), Step 4 (Prompt templates).
+➡️ **Agla:** chained calls (agent loop) → [Chapter 09 Step 1](../09_ai_agents_and_harness/). Roadmap pe wapas: [Chapter 03](../03_prompt_engineering/) Step 4 (Prompt templates).
